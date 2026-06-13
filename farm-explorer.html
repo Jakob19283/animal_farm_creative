@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Animal Farm — Interactive Farm Tour</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { overflow: hidden; background: #1a1a1a; font-family: Georgia, serif; }
+canvas { display: block; }
+
+/* UI Overlays */
+#ui {
+  position: absolute; inset: 0; pointer-events: none; z-index: 10;
+}
+#locationLabel {
+  position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,0.6); color: #e8e0d5; padding: 8px 24px;
+  border-radius: 20px; font-size: 14px; letter-spacing: 1px;
+  border: 1px solid rgba(201,168,108,0.3); backdrop-filter: blur(4px);
+  opacity: 0; transition: opacity 0.5s; pointer-events: none;
+}
+#controlsHint {
+  position: absolute; bottom: 20px; left: 20px;
+  background: rgba(0,0,0,0.5); color: #a09888; padding: 10px 16px;
+  border-radius: 8px; font-size: 12px; line-height: 1.6;
+  border: 1px solid rgba(255,255,255,0.1); backdrop-filter: blur(4px);
+}
+#commandmentsOverlay {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(10,8,6,0.92); color: #f0ebe3; padding: 30px 40px;
+  border-radius: 6px; border: 2px solid #3d2b1f; max-width: 520px;
+  opacity: 0; pointer-events: none; transition: opacity 0.6s; z-index: 20;
+  box-shadow: 0 0 40px rgba(0,0,0,0.8);
+}
+#commandmentsOverlay.visible { opacity: 1; pointer-events: auto; }
+#commandmentsOverlay h2 {
+  font-family: 'Cinzel', serif; color: #c9a86c; font-size: 18px;
+  text-align: center; margin-bottom: 20px; letter-spacing: 2px;
+}
+#commandmentsOverlay ol {
+  list-style: none; counter-reset: cmd; line-height: 2;
+  font-size: 15px; padding: 0;
+}
+#commandmentsOverlay li {
+  counter-increment: cmd; padding-left: 30px; position: relative;
+  color: #d4cfc7;
+}
+#commandmentsOverlay li::before {
+  content: counter(cmd) "."; position: absolute; left: 0;
+  color: #c9a86c; font-weight: bold;
+}
+#closeCmd {
+  position: absolute; top: 12px; right: 16px; background: none;
+  border: none; color: #c9a86c; font-size: 20px; cursor: pointer;
+}
+#npcDialogue {
+  position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,0.75); color: #f0ebe3; padding: 12px 24px;
+  border-radius: 8px; font-size: 14px; font-style: italic;
+  border: 1px solid rgba(201,168,108,0.3); opacity: 0; transition: opacity 0.4s;
+  max-width: 600px; text-align: center; pointer-events: none;
+}
+#npcDialogue.visible { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui">
+  <div id="locationLabel">Animal Farm</div>
+  <div id="controlsHint">
+    <strong>Move:</strong> WASD or Arrow Keys<br>
+    <strong>Approach buildings and press 'e'</strong> to inspect them<br>
+    <strong>Walk near animals</strong> to hear them
+  </div>
+  <div id="npcDialogue"></div>
+  <div id="commandmentsOverlay">
+    <button id="closeCmd">&times;</button>
+    <h2>THE SEVEN COMMANDMENTS</h2>
+    <ol>
+      <li>Whatever goes upon two legs is an enemy.</li>
+      <li>Whatever goes upon four legs, or has wings, is a friend.</li>
+      <li>No animal shall wear clothes.</li>
+      <li>No animal shall sleep in a bed.</li>
+      <li>No animal shall drink alcohol.</li>
+      <li>No animal shall kill any other animal.</li>
+      <li>All animals are equal.</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Resize
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ===== WORLD =====
+const WORLD = { w: 2400, h: 1800 };
+
+// ===== INPUT =====
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase())) {
+    keys[e.key.toLowerCase()] = true;
+  }
+  if (e.key === 'Escape' || e.key === 'e') {
+    document.getElementById('commandmentsOverlay').classList.remove('visible');
+  }
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+  if (['arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase())) {
+    keys[e.key.toLowerCase()] = false;
+  }
+});
+
+// ===== BUILDINGS =====
+const buildings = [
+  { type: 'farmhouse', x: 1400, y: 500, w: 220, h: 180, name: 'Farmhouse', color: '#5c4033', roof: '#3d2b1f' },
+  { type: 'barn', x: 600, y: 800, w: 320, h: 200, name: 'The Big Barn', color: '#8b2323', roof: '#5c1a1a' },
+  { type: 'windmill', x: 1800, y: 1200, w: 140, h: 140, name: 'The Windmill', color: '#d4d4d4', roof: '#8b5a2b' },
+  { type: 'shed', x: 1200, y: 900, w: 100, h: 80, name: 'Tool Shed', color: '#6b5b4f', roof: '#4a3f35' },
+  { type: 'pen', x: 400, y: 400, w: 200, h: 150, name: 'The Pig Pen', color: '#8b7355', roof: '#6b5b4f' },
+];
+
+// ===== FIELDS & POND =====
+const fields = [
+  { x: 200, y: 1200, w: 500, h: 400, name: 'The Hayfield' },
+  { x: 1000, y: 1300, w: 600, h: 350, name: 'The Cornfield' },
+];
+const pond = { x: 1700, y: 700, r: 120, name: 'The Duck Pond' };
+
+// ===== NPCS (ANIMALS) =====
+const npcs = [
+  { type: 'pig', x: 1450, y: 600, name: 'Napoleon', color: '#1a1a1a', size: 36, role: 'leader', facing: 1, dialogue: "The farm is prospering. I lead, you follow.", vx: 0, vy: 0, timer: 0 },
+  { type: 'pig', x: 1250, y: 550, name: 'Squealer', color: '#e8b4b8', size: 28, role: 'propaganda', facing: -1, dialogue: "Surely none of you wants Jones to return?", vx: 0.3, vy: 0.2, timer: 0 },
+  { type: 'horse', x: 1100, y: 1400, name: 'Boxer', color: '#6b5b4f', size: 50, role: 'worker', facing: 1, dialogue: "I will work harder.", vx: 0.1, vy: 0, timer: 0 },
+  { type: 'horse', x: 1200, y: 1450, name: 'Clover', color: '#8b7355', size: 44, role: 'witness', facing: -1, dialogue: "I cannot understand what is happening...", vx: 0, vy: 0.05, timer: 0 },
+  { type: 'dog', x: 1500, y: 650, name: 'Guard Dog', color: '#1a1a1a', size: 30, role: 'guard', facing: 1, dialogue: "Go away!", vx: 0.5, vy: 0.3, timer: 0 },
+  { type: 'dog', x: 1550, y: 550, name: 'Guard Dog', color: '#1a1a1a', size: 30, role: 'guard', facing: -1, dialogue: "Piss of!", vx: -0.4, vy: 0.2, timer: 0 },
+  { type: 'dog', x: 1380, y: 500, name: 'Guard Dog', color: '#1a1a1a', size: 30, role: 'guard', facing: 1, dialogue: "Do you want to feel my teeth?", vx: 0.3, vy: -0.2, timer: 0 },
+  { type: 'sheep', x: 800, y: 1100, name: 'Sheep', color: '#f0f0f0', size: 18, role: 'crowd', facing: 1, dialogue: "Four legs good, two legs bad!", vx: 0.2, vy: 0.1, timer: 0 },
+  { type: 'sheep', x: 840, y: 1120, name: 'Sheep', color: '#f0f0f0', size: 18, role: 'crowd', facing: -1, dialogue: "Four legs good, two legs bad!", vx: -0.1, vy: 0.2, timer: 0 },
+  { type: 'sheep', x: 780, y: 1150, name: 'Sheep', color: '#f0f0f0', size: 18, role: 'crowd', facing: 1, dialogue: "Four legs good, two legs bad!", vx: 0.15, vy: -0.1, timer: 0 },
+  { type: 'hen', x: 1600, y: 800, name: 'Hen', color: '#e8c84a', size: 12, role: 'worker', facing: 1, dialogue: "Cluck cluck!", vx: 0.6, vy: 0.4, timer: 0 },
+  { type: 'hen', x: 1650, y: 820, name: 'Hen', color: '#e8c84a', size: 12, role: 'worker', facing: -1, dialogue: "Cluck!", vx: -0.5, vy: 0.3, timer: 0 },
+  { type: 'duck', x: 1720, y: 720, name: 'Duck', color: '#fff8dc', size: 14, role: 'resident', facing: 1, dialogue: "Quack!", vx: 0.2, vy: 0.2, timer: 0 },
+  { type: 'duck', x: 1750, y: 740, name: 'Duck', color: '#fff8dc', size: 14, role: 'resident', facing: -1, dialogue: "Quack!", vx: -0.2, vy: -0.1, timer: 0 },
+  { type: 'donkey', x: 500, y: 1500, name: 'Benjamin', color: '#4a4a4a', size: 38, role: 'cynic', facing: 1, dialogue: "Donkeys live a long time. None of you has ever seen a dead donkey.", vx: 0, vy: 0, timer: 0 },
+  { type: 'goat', x: 700, y: 600, name: 'Muriel', color: '#f5f5f5', size: 22, role: 'reader', facing: -1, dialogue: "I can read the commandments for you...", vx: 0.1, vy: 0.1, timer: 0 },
+];
+
+// ===== PLAYER =====
+const player = { x: 1000, y: 1000, r: 14, speed: 3.5, dir: 0 };
+const camera = { x: 0, y: 0 };
+
+// ===== WINDMILL ANIMATION =====
+let windmillAngle = 0;
+
+// ===== LOCATION LABEL =====
+let locationLabel = 'Animal Farm';
+let labelTimer = 0;
+function showLocation(name) {
+  if (locationLabel !== name) {
+    locationLabel = name;
+    const el = document.getElementById('locationLabel');
+    el.textContent = name;
+    el.style.opacity = '1';
+    labelTimer = 120;
+  }
+}
+
+// ===== DIALOGUE =====
+let dialogueTimer = 0;
+function showDialogue(text) {
+  const el = document.getElementById('npcDialogue');
+  el.textContent = text;
+  el.classList.add('visible');
+  dialogueTimer = 180;
+}
+
+// ===== UTILITY =====
+function dist(a, b) {
+  const dx = a.x - b.x, dy = a.y - b.y;
+  return Math.sqrt(dx*dx + dy*dy);
+}
+function rectDist(px, py, rx, ry, rw, rh) {
+  const cx = Math.max(rx, Math.min(px, rx + rw));
+  const cy = Math.max(ry, Math.min(py, ry + rh));
+  return Math.sqrt((px-cx)**2 + (py-cy)**2);
+}
+
+// ===== DRAWING FUNCTIONS =====
+function drawUprightPig(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save();
+  ctx.translate(x, y);
+  if (f < 0) ctx.scale(-1, 1);
+  
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.6, s*0.4, s*0.12, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Legs
+  ctx.fillStyle = npc.color;
+  ctx.fillRect(-s*0.22, s*0.15, s*0.14, s*0.45);
+  ctx.fillRect(s*0.08, s*0.15, s*0.14, s*0.45);
+  
+  // Body (vertical oval)
+  ctx.beginPath(); ctx.ellipse(0, -s*0.15, s*0.38, s*0.55, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Arms
+  ctx.beginPath(); ctx.ellipse(-s*0.42, -s*0.25, s*0.1, s*0.22, -0.4, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s*0.42, -s*0.25, s*0.1, s*0.22, 0.4, 0, Math.PI*2); ctx.fill();
+  
+  // Head
+  ctx.beginPath(); ctx.ellipse(0, -s*0.75, s*0.32, s*0.28, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Snout
+  ctx.fillStyle = '#ffaaaa';
+  ctx.beginPath(); ctx.ellipse(0, -s*0.68, s*0.14, s*0.1, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#cc8888';
+  ctx.beginPath(); ctx.ellipse(-s*0.04, -s*0.66, s*0.03, s*0.04, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s*0.04, -s*0.66, s*0.03, s*0.04, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Eyes
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.1, -s*0.8, s*0.05, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(s*0.1, -s*0.8, s*0.05, 0, Math.PI*2); ctx.fill();
+  
+  // Eye glint (for Napoleon = cold, for Squealer = nervous)
+  ctx.fillStyle = '#fff';
+  if (npc.name === 'Napoleon') {
+    ctx.beginPath(); ctx.arc(-s*0.08, -s*0.82, s*0.015, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(s*0.12, -s*0.82, s*0.015, 0, Math.PI*2); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.arc(-s*0.08, -s*0.82, s*0.02, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(s*0.12, -s*0.82, s*0.02, 0, Math.PI*2); ctx.fill();
+  }
+  
+  // Ears
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.ellipse(-s*0.25, -s*0.95, s*0.1, s*0.06, -0.6, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s*0.25, -s*0.95, s*0.1, s*0.06, 0.6, 0, Math.PI*2); ctx.fill();
+  
+  // Tail (curl)
+  ctx.strokeStyle = npc.color;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(s*0.35, s*0.1, s*0.12, -1.5, 1.5);
+  ctx.stroke();
+  
+  ctx.restore();
+}
+
+function drawHorse(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.45, s*0.45, s*0.12, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Legs
+  ctx.fillStyle = npc.color;
+  ctx.fillRect(-s*0.35, s*0.15, s*0.12, s*0.42);
+  ctx.fillRect(-s*0.1, s*0.15, s*0.12, s*0.42);
+  ctx.fillRect(s*0.08, s*0.15, s*0.12, s*0.42);
+  ctx.fillRect(s*0.3, s*0.15, s*0.12, s*0.42);
+  
+  // Hooves
+  ctx.fillStyle = '#3d2b1f';
+  ctx.fillRect(-s*0.35, s*0.55, s*0.12, s*0.04);
+  ctx.fillRect(-s*0.1, s*0.55, s*0.12, s*0.04);
+  ctx.fillRect(s*0.08, s*0.55, s*0.12, s*0.04);
+  ctx.fillRect(s*0.3, s*0.55, s*0.12, s*0.04);
+  
+  // Body
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.ellipse(0, 0, s*0.5, s*0.28, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Mane
+  ctx.fillStyle = '#3d2b1f';
+  ctx.beginPath(); ctx.ellipse(-s*0.25, -s*0.15, s*0.06, s*0.22, -0.2, 0, Math.PI*2); ctx.fill();
+  
+  // Neck
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.moveTo(-s*0.2, -s*0.1); ctx.lineTo(-s*0.35, -s*0.4); ctx.lineTo(-s*0.1, -s*0.45); ctx.lineTo(s*0.05, -s*0.1); ctx.fill();
+  
+  // Head
+  ctx.beginPath(); ctx.ellipse(-s*0.3, -s*0.48, s*0.22, s*0.14, -0.2, 0, Math.PI*2); ctx.fill();
+  
+  // Snout
+  ctx.fillStyle = '#d4cfc7';
+  ctx.beginPath(); ctx.ellipse(-s*0.52, -s*0.45, s*0.08, s*0.06, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Eyes
+  ctx.fillStyle = '#2a1f1f';
+  ctx.beginPath(); ctx.arc(-s*0.35, -s*0.52, s*0.04, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(-s*0.33, -s*0.54, s*0.012, 0, Math.PI*2); ctx.fill();
+  
+  // Tail
+  ctx.fillStyle = '#3d2b1f';
+  ctx.beginPath(); ctx.ellipse(s*0.48, s*0.05, s*0.04, s*0.18, 0.3, 0, Math.PI*2); ctx.fill();
+  
+  ctx.restore();
+}
+
+function drawDog(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.35, s*0.4, s*0.1, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Legs
+  ctx.fillStyle = npc.color;
+  ctx.fillRect(-s*0.3, s*0.1, s*0.1, s*0.32);
+  ctx.fillRect(-s*0.08, s*0.1, s*0.1, s*0.32);
+  ctx.fillRect(s*0.08, s*0.1, s*0.1, s*0.32);
+  ctx.fillRect(s*0.28, s*0.1, s*0.1, s*0.32);
+  
+  // Body
+  ctx.beginPath(); ctx.ellipse(0, -s*0.05, s*0.42, s*0.18, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Head
+  ctx.beginPath(); ctx.ellipse(-s*0.35, -s*0.15, s*0.18, s*0.16, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Snout
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.ellipse(-s*0.5, -s*0.12, s*0.08, s*0.06, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.56, -s*0.14, s*0.02, 0, Math.PI*2); ctx.fill();
+  
+  // Ears
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.moveTo(-s*0.3, -s*0.25); ctx.lineTo(-s*0.35, -s*0.4); ctx.lineTo(-s*0.2, -s*0.28); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-s*0.15, -s*0.25); ctx.lineTo(-s*0.1, -s*0.38); ctx.lineTo(-s*0.22, -s*0.28); ctx.fill();
+  
+  // Glowing red eyes
+  ctx.fillStyle = '#ff0000';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.arc(-s*0.38, -s*0.2, s*0.035, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(-s*0.22, -s*0.2, s*0.035, 0, Math.PI*2); ctx.fill();
+  ctx.shadowBlur = 0;
+  
+  ctx.restore();
+}
+
+function drawSheep(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size;
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.3, s*0.3, s*0.08, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Woolly body (cloud of circles)
+  ctx.fillStyle = npc.color;
+  for (let i = 0; i < 5; i++) {
+    const ox = (i - 2) * s * 0.15;
+    ctx.beginPath(); ctx.arc(ox, 0, s*0.22, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.beginPath(); ctx.arc(0, -s*0.15, s*0.22, 0, Math.PI*2); ctx.fill();
+  
+  // Head
+  ctx.fillStyle = '#d4cfc7';
+  ctx.beginPath(); ctx.ellipse(-s*0.25, -s*0.1, s*0.12, s*0.14, 0, 0, Math.PI*2); ctx.fill();
+  
+  // Eyes
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.3, -s*0.15, s*0.03, 0, Math.PI*2); ctx.fill();
+  
+  // Legs
+  ctx.fillStyle = '#d4cfc7';
+  ctx.fillRect(-s*0.15, s*0.15, s*0.06, s*0.18);
+  ctx.fillRect(s*0.08, s*0.15, s*0.06, s*0.18);
+  ctx.fillRect(-s*0.05, s*0.15, s*0.06, s*0.18);
+  ctx.fillRect(s*0.2, s*0.15, s*0.06, s*0.18);
+  
+  ctx.restore();
+}
+
+function drawHen(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.3, s*0.25, s*0.06, 0, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.ellipse(0, 0, s*0.25, s*0.18, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(-s*0.2, -s*0.15, s*0.14, 0, Math.PI*2); ctx.fill();
+  
+  // Beak
+  ctx.fillStyle = '#ff8800';
+  ctx.beginPath(); ctx.moveTo(-s*0.35, -s*0.15); ctx.lineTo(-s*0.5, -s*0.12); ctx.lineTo(-s*0.35, -s*0.09); ctx.fill();
+  
+  // Eye
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.25, -s*0.2, s*0.03, 0, Math.PI*2); ctx.fill();
+  
+  // Legs
+  ctx.strokeStyle = '#cc8800'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-s*0.05, s*0.15); ctx.lineTo(-s*0.05, s*0.35); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(s*0.1, s*0.15); ctx.lineTo(s*0.1, s*0.35); ctx.stroke();
+  
+  ctx.restore();
+}
+
+function drawDuck(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.3, s*0.25, s*0.06, 0, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = npc.color;
+  ctx.beginPath(); ctx.ellipse(0, 0, s*0.22, s*0.15, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(-s*0.18, -s*0.1, s*0.12, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = '#ffcc00';
+  ctx.beginPath(); ctx.moveTo(-s*0.3, -s*0.1); ctx.lineTo(-s*0.45, -s*0.06); ctx.lineTo(-s*0.3, -s*0.02); ctx.fill();
+  
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.2, -s*0.15, s*0.025, 0, Math.PI*2); ctx.fill();
+  
+  ctx.restore();
+}
+
+function drawDonkey(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.45, s*0.4, s*0.12, 0, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = npc.color;
+  ctx.fillRect(-s*0.3, s*0.15, s*0.1, s*0.4);
+  ctx.fillRect(-s*0.08, s*0.15, s*0.1, s*0.4);
+  ctx.fillRect(s*0.08, s*0.15, s*0.1, s*0.4);
+  ctx.fillRect(s*0.28, s*0.15, s*0.1, s*0.4);
+  
+  ctx.beginPath(); ctx.ellipse(0, 0, s*0.45, s*0.25, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-s*0.35, -s*0.35, s*0.18, s*0.14, -0.3, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = '#666';
+  ctx.beginPath(); ctx.ellipse(-s*0.5, -s*0.32, s*0.08, s*0.06, 0, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.4, -s*0.38, s*0.035, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = '#444';
+  ctx.beginPath(); ctx.ellipse(s*0.4, s*0.05, s*0.04, s*0.15, 0.2, 0, Math.PI*2); ctx.fill();
+  
+  ctx.restore();
+}
+
+function drawGoat(ctx, npc) {
+  const x = npc.x, y = npc.y, s = npc.size, f = npc.facing;
+  ctx.save(); ctx.translate(x, y); if (f < 0) ctx.scale(-1, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(0, s*0.35, s*0.3, s*0.08, 0, 0, Math.PI*2); ctx.fill();
+  
+  ctx.fillStyle = npc.color;
+  ctx.fillRect(-s*0.2, s*0.1, s*0.08, s*0.3);
+  ctx.fillRect(-s*0.02, s*0.1, s*0.08, s*0.3);
+  ctx.fillRect(s*0.08, s*0.1, s*0.08, s*0.3);
+  ctx.fillRect(s*0.22, s*0.1, s*0.08, s*0.3);
+  
+  ctx.beginPath(); ctx.ellipse(0, -s*0.05, s*0.32, s*0.2, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-s*0.25, -s*0.25, s*0.14, s*0.12, -0.3, 0, Math.PI*2); ctx.fill();
+  
+  // Horns
+  ctx.strokeStyle = '#d4cfc7'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-s*0.3, -s*0.3); ctx.lineTo(-s*0.38, -s*0.45); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-s*0.15, -s*0.3); ctx.lineTo(-s*0.1, -s*0.42); ctx.stroke();
+  
+  ctx.fillStyle = '#d4cfc7';
+  ctx.beginPath(); ctx.ellipse(-s*0.4, -s*0.2, s*0.06, s*0.04, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(-s*0.3, -s*0.28, s*0.025, 0, Math.PI*2); ctx.fill();
+  
+  ctx.restore();
+}
+
+function drawBuilding(ctx, b) {
+  ctx.save();
+  if (b.type === 'farmhouse') {
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(b.x + 10, b.y + 10, b.w, b.h);
+    
+    // Walls
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    
+    // Roof
+    ctx.fillStyle = b.roof;
+    ctx.beginPath(); ctx.moveTo(b.x - 20, b.y); ctx.lineTo(b.x + b.w/2, b.y - 60); ctx.lineTo(b.x + b.w + 20, b.y); ctx.fill();
+    
+    // Door
+    ctx.fillStyle = '#3d2b1f';
+    ctx.fillRect(b.x + b.w/2 - 20, b.y + b.h - 50, 40, 50);
+    
+    // Windows
+    ctx.fillStyle = '#ffd700';
+    ctx.fillRect(b.x + 30, b.y + 30, 40, 40);
+    ctx.fillRect(b.x + b.w - 70, b.y + 30, 40, 40);
+    ctx.fillRect(b.x + 30, b.y + b.h - 90, 40, 40);
+    ctx.fillRect(b.x + b.w - 70, b.y + b.h - 90, 40, 40);
+    
+    // Window frames
+    ctx.strokeStyle = '#3d2b1f'; ctx.lineWidth = 3;
+    ctx.strokeRect(b.x + 30, b.y + 30, 40, 40);
+    ctx.strokeRect(b.x + b.w - 70, b.y + 30, 40, 40);
+    ctx.strokeRect(b.x + 30, b.y + b.h - 90, 40, 40);
+    ctx.strokeRect(b.x + b.w - 70, b.y + b.h - 90, 40, 40);
+    
+    // Chimney
+    ctx.fillStyle = '#4a3f35';
+    ctx.fillRect(b.x + b.w - 50, b.y - 40, 30, 40);
+    ctx.fillStyle = 'rgba(100,100,100,0.4)';
+    ctx.beginPath(); ctx.arc(b.x + b.w - 35, b.y - 50, 12, 0, Math.PI*2); ctx.fill();
+    
+  } else if (b.type === 'barn') {
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(b.x + 10, b.y + 10, b.w, b.h);
+    
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    
+    // Roof
+    ctx.fillStyle = b.roof;
+    ctx.beginPath(); ctx.moveTo(b.x - 30, b.y); ctx.lineTo(b.x + b.w/2, b.y - 70); ctx.lineTo(b.x + b.w + 30, b.y); ctx.fill();
+    
+    // Big double doors
+    ctx.fillStyle = '#3d1a1a';
+    ctx.fillRect(b.x + b.w/2 - 40, b.y + b.h - 80, 80, 80);
+    ctx.strokeStyle = '#5c1a1a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(b.x + b.w/2, b.y + b.h - 80); ctx.lineTo(b.x + b.w/2, b.y + b.h); ctx.stroke();
+    
+    // Commandments wall (white panel on right side)
+    ctx.fillStyle = '#f0ebe3';
+    ctx.fillRect(b.x + b.w - 80, b.y + 20, 60, b.h - 40);
+    ctx.strokeStyle = '#8b7355'; ctx.lineWidth = 2;
+    ctx.strokeRect(b.x + b.w - 80, b.y + 20, 60, b.h - 40);
+    
+    // Small text on wall (simulated lines)
+    ctx.fillStyle = '#3d2b1f';
+    for (let i = 0; i < 7; i++) {
+      ctx.fillRect(b.x + b.w - 75, b.y + 35 + i * 18, 50, 2);
+    }
+    
+    ctx.fillStyle = '#c9a86c';
+    ctx.font = '10px Cinzel, Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('7 COMMAND-', b.x + b.w - 50, b.y + 30);
+    ctx.fillText('MENTS', b.x + b.w - 50, b.y + 42);
+    
+  } else if (b.type === 'windmill') {
+    // Base
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath(); ctx.arc(b.x + b.w/2 + 8, b.y + b.h/2 + 8, b.w/2, 0, Math.PI*2); ctx.fill();
+    
+    ctx.fillStyle = '#d4d4d4';
+    ctx.beginPath(); ctx.arc(b.x + b.w/2, b.y + b.h/2, b.w/2, 0, Math.PI*2); ctx.fill();
+    
+    // Conical roof
+    ctx.fillStyle = b.roof;
+    ctx.beginPath(); ctx.arc(b.x + b.w/2, b.y + b.h/2, b.w/2, Math.PI, 0); ctx.fill();
+    
+    // Blades
+    ctx.save();
+    ctx.translate(b.x + b.w/2, b.y + b.h/2);
+    ctx.rotate(windmillAngle);
+    ctx.fillStyle = '#e8e8e8';
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI/2);
+      ctx.fillRect(-6, -b.w/2 - 10, 12, b.w/2 + 10);
+    }
+    ctx.restore();
+    
+    // Center
+    ctx.fillStyle = '#8b5a2b';
+    ctx.beginPath(); ctx.arc(b.x + b.w/2, b.y + b.h/2, 8, 0, Math.PI*2); ctx.fill();
+    
+  } else if (b.type === 'shed') {
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillRect(b.x + 6, b.y + 6, b.w, b.h);
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = b.roof;
+    ctx.beginPath(); ctx.moveTo(b.x - 10, b.y); ctx.lineTo(b.x + b.w/2, b.y - 25); ctx.lineTo(b.x + b.w + 10, b.y); ctx.fill();
+  } else if (b.type === 'pen') {
+    ctx.fillStyle = 'rgba(0,0,0,0.1)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = '#8b7355'; ctx.lineWidth = 4;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    // Fence posts
+    ctx.fillStyle = '#6b5b4f';
+    for (let i = 0; i <= b.w; i += 40) {
+      ctx.fillRect(b.x + i - 2, b.y, 4, b.h);
+    }
+    ctx.fillStyle = '#a09888';
+    ctx.font = '12px Georgia';
+    ctx.textAlign = 'center';
+    ctx.fillText('PIG PEN', b.x + b.w/2, b.y - 8);
+  }
+  ctx.restore();
+}
+
+// ===== UPDATE =====
+function update() {
+  // Player movement
+  let dx = 0, dy = 0;
+  if (keys['w'] || keys['arrowup']) dy -= 1;
+  if (keys['s'] || keys['arrowdown']) dy += 1;
+  if (keys['a'] || keys['arrowleft']) dx -= 1;
+  if (keys['d'] || keys['arrowright']) dx += 1;
+  
+  if (dx !== 0 || dy !== 0) {
+    const len = Math.sqrt(dx*dx + dy*dy);
+    dx /= len; dy /= len;
+    player.x += dx * player.speed;
+    player.y += dy * player.speed;
+    player.dir = Math.atan2(dy, dx);
+  }
+  
+  // Bounds
+  player.x = Math.max(player.r, Math.min(WORLD.w - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(WORLD.h - player.r, player.y));
+  
+  // Building collisions
+  for (const b of buildings) {
+    if (b.type === 'pen') continue; // can walk in pen
+    const cx = Math.max(b.x, Math.min(player.x, b.x + b.w));
+    const cy = Math.max(b.y, Math.min(player.y, b.y + b.h));
+    const d = Math.sqrt((player.x - cx)**2 + (player.y - cy)**2);
+    if (d < player.r) {
+      const nx = (player.x - cx) || (Math.random() - 0.5);
+      const ny = (player.y - cy) || (Math.random() - 0.5);
+      const nlen = Math.sqrt(nx*nx + ny*ny);
+      player.x = cx + (nx / nlen) * player.r;
+      player.y = cy + (ny / nlen) * player.r;
+    }
+  }
+  
+  // NPC movement (simple wander)
+  for (const npc of npcs) {
+    npc.timer++;
+    if (npc.timer > 100 + Math.random() * 200) {
+      npc.vx = (Math.random() - 0.5) * 0.8;
+      npc.vy = (Math.random() - 0.5) * 0.8;
+      npc.timer = 0;
+      npc.facing = npc.vx < 0 ? -1 : 1;
+    }
+    npc.x += npc.vx;
+    npc.y += npc.vy;
+    // Keep in bounds
+    if (npc.x < 50 || npc.x > WORLD.w - 50) npc.vx *= -1;
+    if (npc.y < 50 || npc.y > WORLD.h - 50) npc.vy *= -1;
+  }
+  
+  // Camera follow
+  camera.x = player.x - canvas.width / 2;
+  camera.y = player.y - canvas.height / 2;
+  camera.x = Math.max(0, Math.min(WORLD.w - canvas.width, camera.x));
+  camera.y = Math.max(0, Math.min(WORLD.h - canvas.height, camera.y));
+  
+  // Windmill
+  windmillAngle += 0.02;
+  
+  // Location detection
+  let nearBuilding = false;
+  for (const b of buildings) {
+    const d = rectDist(player.x, player.y, b.x, b.y, b.w, b.h);
+    if (d < 80) {
+      showLocation(b.name);
+      nearBuilding = true;
+      // Barn interaction
+      if (b.type === 'barn' && d < 60) {
+        if (keys['e'] || keys['enter']) {
+          document.getElementById('commandmentsOverlay').classList.add('visible');
+        }
+      }
+    }
+  }
+  for (const f of fields) {
+    if (rectDist(player.x, player.y, f.x, f.y, f.w, f.h) < 60) {
+      showLocation(f.name); nearBuilding = true;
+    }
+  }
+  const pd = Math.sqrt((player.x - pond.x)**2 + (player.y - pond.y)**2);
+  if (pd < pond.r + 40) { showLocation(pond.name); nearBuilding = true; }
+  
+  if (!nearBuilding && labelTimer > 0) {
+    labelTimer--;
+    if (labelTimer <= 0) {
+      document.getElementById('locationLabel').style.opacity = '0';
+      locationLabel = 'Animal Farm';
+    }
+  }
+  
+  // NPC dialogue
+  let nearNPC = false;
+  for (const npc of npcs) {
+    if (dist(player, npc) < 60) {
+      showDialogue(npc.name + ': "' + npc.dialogue + '"');
+      nearNPC = true; break;
+    }
+  }
+  if (!nearNPC) {
+    dialogueTimer--;
+    if (dialogueTimer <= 0) {
+      document.getElementById('npcDialogue').classList.remove('visible');
+    }
+  }
+}
+
+// ===== DRAW =====
+function draw() {
+  ctx.fillStyle = '#3a5a2a'; // dark grass base
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  
+  ctx.save();
+  ctx.translate(-camera.x, -camera.y);
+  
+  // World border / faint grass texture
+  ctx.fillStyle = '#4a6b3a';
+  ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+  
+  // Grass tufts (random static pattern)
+  ctx.fillStyle = '#5a7a4a';
+  for (let i = 0; i < 200; i++) {
+    const gx = (i * 137.5) % WORLD.w;
+    const gy = (i * 293.3) % WORLD.h;
+    ctx.fillRect(gx, gy, 4, 4);
+  }
+  
+  // Paths (dirt roads)
+  ctx.fillStyle = '#6b5b4f';
+  // Main road
+  ctx.fillRect(0, 950, WORLD.w, 60);
+  // Road to farmhouse
+  ctx.fillRect(1400, 500, 60, 500);
+  // Road to barn
+  ctx.fillRect(600, 800, 60, 400);
+  // Road to windmill
+  ctx.fillRect(1800, 1000, 60, 300);
+  
+  // Fields
+  for (const f of fields) {
+    ctx.fillStyle = '#4a7a3a';
+    ctx.fillRect(f.x, f.y, f.w, f.h);
+    // Rows
+    ctx.strokeStyle = '#3a6a2a'; ctx.lineWidth = 2;
+    for (let i = 0; i < f.h; i += 12) {
+      ctx.beginPath(); ctx.moveTo(f.x, f.y + i); ctx.lineTo(f.x + f.w, f.y + i); ctx.stroke();
+    }
+  }
+  
+  // Pond
+  ctx.fillStyle = '#4a7a8a';
+  ctx.beginPath(); ctx.arc(pond.x, pond.y, pond.r, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#5a8a9a';
+  ctx.beginPath(); ctx.arc(pond.x - 10, pond.y - 10, pond.r - 15, 0, Math.PI*2); ctx.fill();
+  // Reeds
+  ctx.fillStyle = '#4a6a3a';
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
+    ctx.fillRect(pond.x + Math.cos(angle) * (pond.r - 10) - 2, pond.y + Math.sin(angle) * (pond.r - 10) - 10, 4, 14);
+  }
+  
+  // Draw buildings (sorted by y for depth)
+  const allObjects = [...buildings, ...npcs, player];
+  allObjects.sort((a, b) => (a.y || a.y) - (b.y || b.y));
+  
+  for (const obj of allObjects) {
+    if (obj.type && buildings.includes(obj)) {
+      drawBuilding(ctx, obj);
+    } else if (obj.type && npcs.includes(obj)) {
+      if (obj.type === 'pig') drawUprightPig(ctx, obj);
+      else if (obj.type === 'horse') drawHorse(ctx, obj);
+      else if (obj.type === 'dog') drawDog(ctx, obj);
+      else if (obj.type === 'sheep') drawSheep(ctx, obj);
+      else if (obj.type === 'hen') drawHen(ctx, obj);
+      else if (obj.type === 'duck') drawDuck(ctx, obj);
+      else if (obj.type === 'donkey') drawDonkey(ctx, obj);
+      else if (obj.type === 'goat') drawGoat(ctx, obj);
+      
+      // Name label above NPC
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.font = '10px Georgia';
+      ctx.textAlign = 'center';
+      ctx.fillText(obj.name, obj.x, obj.y - obj.size * 1.2);
+    } else if (obj === player) {
+      // Draw player
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.beginPath(); ctx.ellipse(obj.x, obj.y + 10, obj.r, obj.r * 0.4, 0, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#c9a86c';
+      ctx.beginPath(); ctx.arc(obj.x, obj.y, obj.r, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#8b7355';
+      ctx.beginPath(); ctx.arc(obj.x + Math.cos(obj.dir)*4, obj.y + Math.sin(obj.dir)*4, obj.r * 0.5, 0, Math.PI*2); ctx.fill();
+      // Direction indicator
+      ctx.strokeStyle = '#3d2b1f'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(obj.x, obj.y); ctx.lineTo(obj.x + Math.cos(obj.dir) * 14, obj.y + Math.sin(obj.dir) * 14); ctx.stroke();
+    }
+  }
+  
+  ctx.restore();
+}
+
+// ===== LOOP =====
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// Close overlay
+ document.getElementById('closeCmd').addEventListener('click', () => {
+  document.getElementById('commandmentsOverlay').classList.remove('visible');
+});
+
+// Start
+loop();
+</script>
+</body>
+</html>
